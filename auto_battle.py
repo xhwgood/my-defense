@@ -146,6 +146,8 @@ FAILED_BUTTON_COLOR_BGR = (0xA3, 0xBB, 0x4D)
 BUTTON_COLOR_TOLERANCE = 10
 # x 轴偏移
 OFFSET_X = 35
+# y 轴偏移
+OFFSET_Y = 15
 
 # 场景名 → 触发关键词（顺序越靠前优先级越高；OCR 文本命中任一关键词即判定为该场景）。
 SCENE_KEYWORDS = (
@@ -154,7 +156,7 @@ SCENE_KEYWORDS = (
     (SCENE_PATROL, ("巡逻",)),
     (SCENE_FAILED, ("失败",)),
     (SCENE_EXTRA, ("额外", "机会")),
-    (SCENE_CLEAR, ("通关", "胜利")),
+    (SCENE_CLEAR, ("完美", "完成")),
 )
 
 # 同一场景连续检测达到该次数时发送告警邮件（见 email_notify.py）。
@@ -483,7 +485,7 @@ def _find_button_color(buf, w, h, color):
         return None
 
     y, x = matches[0]
-    return x1 + int(x) + OFFSET_X, y1 + int(y)
+    return x1 + int(x) + OFFSET_X, y1 + int(y) + OFFSET_Y
 
 
 def detect_scene(buf, w, h):
@@ -952,13 +954,19 @@ def main(forever=False):
 
         w, h, buf = cap
         scene, scene_text = detect_scene(buf, w, h)
-        if scene == SCENE_START:
+        result_confirmed = scene == SCENE_FAILED or (
+            scene == SCENE_CLEAR
+            and any(keyword in scene_text for keyword in ("挑战完成", "通关", "胜利"))
+        )
+        if result_confirmed:
+            if not battle_result_counted:
+                scene_counts[scene] += 1
+                battle_result_counted = True
+                print(f"[统计] {format_battle_counts(scene_counts)}")
+                set_console_title(format_battle_counts(scene_counts))
+        elif scene not in scene_counts and scene != SCENE_UNKNOWN:
+            # 已确认离开结果页才允许下次计数；未知转场及颜色误判的通关画面不复位。
             battle_result_counted = False
-        elif scene in scene_counts and not battle_result_counted:
-            scene_counts[scene] += 1
-            battle_result_counted = True
-            print(f"[统计] {format_battle_counts(scene_counts)}")
-            set_console_title(format_battle_counts(scene_counts))
 
         if scene == repeated_scene:
             repeated_scene_count += 1
