@@ -11,6 +11,7 @@ ocr_utils.py —— 通用 OCR 文字识别工具（基于 PaddleOCR）。
     import ocr_utils
     text  = ocr_utils.recognize(img)                      # 识别整张图
     text  = ocr_utils.recognize(img, (x1, y1, x2, y2))    # 只识别指定区域
+    items = ocr_utils.recognize_with_boxes(img, region)    # 返回文字和文字框中心坐标
     texts = ocr_utils.recognize_regions(img, [r1, r2, r3])  # 识别多个区域
 """
 
@@ -125,6 +126,82 @@ def _to_texts(result):
     return texts
 
 
+def _box_bounds(box):
+    points = np.asarray(box)
+    if points.ndim == 1 and points.size == 4:
+        left, top, right, bottom = points
+        return float(left), float(top), float(right), float(bottom)
+    if points.size < 4:
+        return None
+    points = points.reshape(-1, 2)
+    return (
+        float(points[:, 0].min()),
+        float(points[:, 1].min()),
+        float(points[:, 0].max()),
+        float(points[:, 1].max()),
+    )
+
+
+def _to_text_boxes(result):
+    """把 PaddleOCR 2.x/3.x 结果解析为 (文字, 边界框) 列表。"""
+    if not result:
+        return []
+
+    first = result[0]
+    if isinstance(first, dict) or hasattr(first, "rec_texts"):
+        detections = []
+        for item in result:
+            if isinstance(item, dict):
+                texts = item.get("rec_texts") or []
+                boxes = item.get("rec_boxes")
+                if boxes is None:
+                    boxes = item.get("rec_polys")
+                if boxes is None:
+                    boxes = item.get("dt_polys")
+            else:
+                texts = getattr(item, "rec_texts", None) or []
+                boxes = getattr(item, "rec_boxes", None)
+                if boxes is None:
+                    boxes = getattr(item, "rec_polys", None)
+                if boxes is None:
+                    boxes = getattr(item, "dt_polys", None)
+            if boxes is None:
+                continue
+            for text, box in zip(texts, boxes):
+                bounds = _box_bounds(box)
+                if bounds is not None:
+                    detections.append((str(text), bounds))
+        return detections
+
+    is_single_detection = (
+        isinstance(first, (list, tuple))
+        and len(first) >= 2
+        and isinstance(first[1], (list, tuple))
+        and first[1]
+        and isinstance(first[1][0], str)
+    )
+    detections = result if is_single_detection else (
+        first if isinstance(first, (list, tuple)) else result
+    )
+    parsed = []
+    for detection in detections:
+        if not isinstance(detection, (list, tuple)) or len(detection) < 2:
+            continue
+        value = detection[1]
+        if isinstance(value, (list, tuple)):
+            if not value:
+                continue
+            text = str(value[0])
+        elif isinstance(value, str):
+            text = value
+        else:
+            continue
+        bounds = _box_bounds(detection[0])
+        if bounds is not None:
+            parsed.append((text, bounds))
+    return parsed
+
+
 def recognize(img, region=None, scale=2):
     """识别 img 中的文字，返回拼接后的字符串。
 
@@ -145,6 +222,38 @@ def recognize(img, region=None, scale=2):
     # 3.x 用 predict()，2.x 用 ocr()
     out = engine.predict(img) if hasattr(engine, "predict") else engine.ocr(img)
     return " ".join(_to_texts(out))
+
+
+def recognize_with_boxes(img, region=None, scale=2):
+    """识别文字并返回各文字框中心点，坐标相对于原图。"""
+    offset_x = offset_y = 0
+    if region is not None:
+        offset_x, offset_y, x2, y2 = region
+        img = img[offset_y:y2, offset_x:x2]
+        if img.size == 0:
+            return []
+    scale_factor = scale if scale and scale != 1 else 1
+    if scale_factor != 1:
+        img = cv2.resize(
+            img,
+            None,
+            fx=scale_factor,
+            fy=scale_factor,
+            interpolation=cv2.INTER_CUBIC,
+        )
+
+    engine = get_engine()
+    out = engine.predict(img) if hasattr(engine, "predict") else engine.ocr(img)
+    return [
+        (
+            text,
+            (
+                int(round(offset_x + (left + right) / (2 * scale_factor))),
+                int(round(offset_y + (top + bottom) / (2 * scale_factor))),
+            ),
+        )
+        for text, (left, top, right, bottom) in _to_text_boxes(out)
+    ]
 
 
 def recognize_regions(img, regions, scale=2):

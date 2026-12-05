@@ -19,7 +19,6 @@ auto_battle.py —— “我的防线”自动化战斗脚本。
 
 用法：
     python auto_battle.py            # 运行检测循环（按 F6 停止）
-    python auto_battle.py forever    # 启用开始界面的额外点击
     python auto_battle.py --probe    # 单次探测：打印规则色值 + OCR 识别结果（不点击）
     python auto_battle.py --cut x1 y1 x2 y2 输出.png   # 抓当前屏幕裁一块模板图
 
@@ -140,9 +139,8 @@ REWARD_STATE_PATH = Path(__file__).with_name("logs") / "reward_click_state.json"
 _reward_state_date = None
 _reward_click_count = None
 _reward_cache_unavailable = False
-# 失败场景中「失败」按钮的找色区域与 BGR 颜色值
+# 失败按钮 OCR 与通关按钮颜色检测的区域
 OVER_COLOR_SCAN_REGION = (269, 1307, 941, 1414)
-FAILED_BUTTON_COLOR_BGR = (0xA3, 0xBB, 0x4D)
 BUTTON_COLOR_TOLERANCE = 10
 # x 轴偏移
 OFFSET_X = 35
@@ -159,7 +157,7 @@ SCENE_KEYWORDS = (
     (SCENE_CLEAR, ("完美", "完成")),
 )
 
-# 同一场景连续检测达到该次数时发送告警邮件（见 email_notify.py）。
+# 同一已识别场景连续检测达到该次数时发送告警邮件；未知场景使用独立时长阈值。
 SCENE_REPEAT_ALERT_COUNT = 10
 
 # 未知画面持续超过该秒数时发送一次告警邮件。
@@ -460,6 +458,13 @@ def _ocr_region(buf, w, h, region):
     return ocr_utils.recognize(img, region)
 
 
+def _ocr_region_with_boxes(buf, w, h, region):
+    """OCR 识别指定区域并返回文字框中心坐标。"""
+    import ocr_utils
+    img = np.frombuffer(buf, dtype=np.uint8).reshape(h, w, 4)[:, :, :3]  # BGRA -> BGR
+    return ocr_utils.recognize_with_boxes(img, region)
+
+
 def _match_scene(text):
     """按 SCENE_KEYWORDS 把 OCR 文本映射成场景名；匹配不到返回 SCENE_UNKNOWN。"""
     # "普通关卡" contains "通关" as a substring, but is not a clear result.
@@ -669,13 +674,28 @@ def foreground_click(hwnd, x, y):
     user32.mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
 
 
-def on_start(hwnd, buf, w, h, forever=False):
+def on_start(hwnd, buf, w, h):
     print(f"  → 检测到开始界面，点击开始按钮 {START_BTN}")
-    # time.sleep(0.2)
     foreground_click(hwnd, START_BTN[0], START_BTN[1])
-    if forever:
-        time.sleep(0.4)
-        foreground_click(hwnd, 842, 305)
+    time.sleep(0.8)
+
+    x1, y1, x2, y2 = 302, 980, 876, 1331
+    cap = capture_window(hwnd)
+    if cap is None:
+        print("[!] 体力补给区域截图失败，跳过 OCR")
+        return
+    fresh_w, fresh_h, fresh_buf = cap
+    text = _ocr_region(fresh_buf, fresh_w, fresh_h, (x1, y1, x2, y2))
+    print(f"  → 体力补给区域 OCR 结果：{text}")
+    if "自主" in text or "补给" in text:
+        print("  → 识别到「自主」或「补给」，点击 (416, 1184)")
+        foreground_click(hwnd, 416, 1184)
+        time.sleep(0.5)
+        # 跳过体力
+        foreground_click(hwnd, 852, 297)
+        time.sleep(0.5)
+        # 点击关闭
+        foreground_click(hwnd, 852, 297)
 
 
 def on_patrol(hwnd, buf, w, h):
@@ -759,17 +779,14 @@ def on_choose_card(hwnd, buf, w, h):
 
 def on_failed(hwnd, buf, w, h):
     click_reward_if_found(hwnd, buf, w, h)
-    click = CFG.failed_click
-    detected_click = _find_button_color(buf, w, h, FAILED_BUTTON_COLOR_BGR)
-    color_found = detected_click is not None
-    if detected_click is not None:
-        click = detected_click
+    for text, click in _ocr_region_with_boxes(buf, w, h, OVER_COLOR_SCAN_REGION):
+        if "再" in text or "来" in text:
+            print(f"  → OCR 找到按钮文字「{text}」，点击文字中心 {click}")
+            foreground_click(hwnd, click[0], click[1])
+            return
 
-    if color_found:
-        print(f"  → 找到失败按钮颜色，点击 {click}")
-    else:
-        print(f"  → 未找到失败按钮颜色，点击兜底坐标 {CFG.failed_click}")
-    foreground_click(hwnd, click[0], click[1])
+    print(f"  → OCR 未找到「再」或「来」，点击兜底坐标 {CFG.failed_click}")
+    foreground_click(hwnd, CFG.failed_click[0], CFG.failed_click[1])
 
 
 def on_extra(hwnd, buf, w, h):
@@ -866,7 +883,7 @@ def _relaunch_as_admin():
         return False
 
 
-def main(forever=False):
+def main():
     global CFG, _foreground_hwnd, _click_origin, _refresh_used
     started_at = time.time()
     started_monotonic = time.monotonic()
@@ -975,8 +992,10 @@ def main(forever=False):
             repeated_scene_count = 1
             repeated_scene_alert_sent = False
 
-        if (repeated_scene_count >= SCENE_REPEAT_ALERT_COUNT
+        if (scene != SCENE_UNKNOWN
+                and repeated_scene_count >= SCENE_REPEAT_ALERT_COUNT
                 and not repeated_scene_alert_sent):
+            print(f"[告警] 场景「{scene}」连续检测 {repeated_scene_count} 次")
             import email_notify
             battle_counts = format_battle_counts(scene_counts)
             subject = f"【自动战斗告警】{battle_counts}"
@@ -1013,10 +1032,7 @@ def main(forever=False):
                 # 进入场景后延迟 2 秒再执行，等画面稳定
                 if sleep_check(2):
                     break
-                if scene == SCENE_START:
-                    handler(hwnd, buf, w, h, forever=forever)
-                else:
-                    handler(hwnd, buf, w, h)
+                handler(hwnd, buf, w, h)
                 # 场景脚本结束后先停 1.5 秒，再检测其他场景
                 if sleep_check(1.5):
                     break
@@ -1100,4 +1116,4 @@ if __name__ == "__main__":
         x1, y1, x2, y2 = map(int, argv[1:5])
         cut_template(game_hwnd, x1, y1, x2, y2, argv[5])
     else:
-        main(forever="forever" in argv)
+        main()
