@@ -139,7 +139,7 @@ REWARD_STATE_PATH = Path(__file__).with_name("logs") / "reward_click_state.json"
 _reward_state_date = None
 _reward_click_count = None
 _reward_cache_unavailable = False
-# 失败按钮 OCR 与通关按钮颜色检测的区域
+# 失败/通关按钮 OCR 区域
 OVER_COLOR_SCAN_REGION = (269, 1307, 941, 1414)
 BUTTON_COLOR_TOLERANCE = 10
 # x 轴偏移
@@ -157,8 +157,9 @@ SCENE_KEYWORDS = (
     (SCENE_CLEAR, ("完美", "完成")),
 )
 
-# 同一已识别场景连续检测达到该次数时发送告警邮件；未知场景使用独立时长阈值。
+# 同一已识别场景连续检测达到次数且持续达到时长后发送告警邮件；未知场景使用独立时长阈值。
 SCENE_REPEAT_ALERT_COUNT = 10
+SCENE_REPEAT_ALERT_SECONDS = 60.0
 
 # 未知画面持续超过该秒数时发送一次告警邮件。
 UNKNOWN_ALERT_SECONDS = 180
@@ -683,7 +684,7 @@ def on_start(hwnd, buf, w, h):
     cap = capture_window(hwnd)
     if cap is None:
         print("[!] 体力补给区域截图失败，跳过 OCR")
-        return
+        return False
     fresh_w, fresh_h, fresh_buf = cap
     text = _ocr_region(fresh_buf, fresh_w, fresh_h, (x1, y1, x2, y2))
     print(f"  → 体力补给区域 OCR 结果：{text}")
@@ -696,6 +697,8 @@ def on_start(hwnd, buf, w, h):
         time.sleep(0.5)
         # 点击关闭
         foreground_click(hwnd, 852, 297)
+        return True
+    return False
 
 
 def on_patrol(hwnd, buf, w, h):
@@ -807,18 +810,15 @@ def on_extra(hwnd, buf, w, h):
 
 def on_clear(hwnd, buf, w, h):
     click_reward_if_found(hwnd, buf, w, h)
-    clear_click = CFG.clear_click
-    detected_click = _find_button_color(buf, w, h, (0xBF, 0xA3, 0x3D))
-    color_found = detected_click is not None
-    if detected_click is not None:
-        clear_click = detected_click
-
-    if color_found:
-        print(f"  → 找到通关按钮颜色，点击 {clear_click}")
-    else:
-        print(f"  → 未找到通关按钮颜色，点击兜底坐标 {CFG.clear_click}")
     sleep_check(0.5)
-    foreground_click(hwnd, clear_click[0], clear_click[1])
+    for text, click in _ocr_region_with_boxes(buf, w, h, OVER_COLOR_SCAN_REGION):
+        if "返" in text or "回" in text:
+            print(f"  → OCR 找到通关按钮文字「{text}」，点击文字中心 {click}")
+            foreground_click(hwnd, click[0], click[1])
+            return
+
+    print(f"  → OCR 未找到「返」或「回」，点击兜底坐标 {CFG.clear_click}")
+    foreground_click(hwnd, CFG.clear_click[0], CFG.clear_click[1])
 
 
 HANDLERS = {
@@ -887,6 +887,7 @@ def main():
     global CFG, _foreground_hwnd, _click_origin, _refresh_used
     started_at = time.time()
     started_monotonic = time.monotonic()
+    autonomous_supply_count = 0
 
     def format_elapsed(seconds):
         hours, remainder = divmod(int(seconds), 3600)
@@ -898,12 +899,14 @@ def main():
         stopped_at = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime())
         elapsed = time.monotonic() - started_monotonic
         print(f"[*] 脚本停止时间：{stopped_at}，共运行 {format_elapsed(elapsed)}")
+        print(f"[*] 自主补给次数：{autonomous_supply_count}")
 
     def send_alert_email(email_notify, subject, body):
         sending_at = time.time()
         elapsed = time.monotonic() - started_monotonic
         sending_time = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(sending_at))
         print(f"[*] 邮件发送时间：{sending_time}，脚本已运行 {format_elapsed(elapsed)}")
+        subject = f"{subject} | 自主补给 {autonomous_supply_count} 次"
         reward_click_count = get_today_reward_click_count()
         if reward_click_count is None:
             reward_clicks = "未知（本地缓存不可用）"
@@ -946,6 +949,7 @@ def main():
     battle_result_counted = False
     repeated_scene = None
     repeated_scene_count = 0
+    repeated_scene_started_at = None
     repeated_scene_alert_sent = False
     unknown_start = None
     unknown_dumped = False
@@ -964,6 +968,7 @@ def main():
                 last_scene = "截图中断"
             repeated_scene = None
             repeated_scene_count = 0
+            repeated_scene_started_at = None
             repeated_scene_alert_sent = False
             if sleep_check(1.0):
                 break
@@ -990,17 +995,31 @@ def main():
         else:
             repeated_scene = scene
             repeated_scene_count = 1
+            repeated_scene_started_at = time.monotonic()
             repeated_scene_alert_sent = False
+
+        repeated_scene_elapsed = time.monotonic() - repeated_scene_started_at
+        if scene != SCENE_UNKNOWN:
+            print(
+                f"[检测] 场景「{scene}」连续检测 "
+                f"{repeated_scene_count}/{SCENE_REPEAT_ALERT_COUNT} 次，"
+                f"持续 {repeated_scene_elapsed:.1f}/{SCENE_REPEAT_ALERT_SECONDS:.0f} 秒"
+            )
 
         if (scene != SCENE_UNKNOWN
                 and repeated_scene_count >= SCENE_REPEAT_ALERT_COUNT
+                and repeated_scene_elapsed >= SCENE_REPEAT_ALERT_SECONDS
                 and not repeated_scene_alert_sent):
-            print(f"[告警] 场景「{scene}」连续检测 {repeated_scene_count} 次")
+            print(
+                f"[告警] 场景「{scene}」连续检测 {repeated_scene_count} 次，"
+                f"持续 {repeated_scene_elapsed:.1f} 秒"
+            )
             import email_notify
             battle_counts = format_battle_counts(scene_counts)
             subject = f"【自动战斗告警】{battle_counts}"
             body = (
-                f"自动战斗脚本连续 {repeated_scene_count} 次检测到场景「{scene}」。\n"
+                f"自动战斗脚本连续 {repeated_scene_count} 次、持续 "
+                f"{repeated_scene_elapsed:.1f} 秒检测到场景「{scene}」。\n"
                 f"最近一次 OCR 识别结果：「{scene_text}」\n"
                 f"{battle_counts}"
             )
@@ -1032,7 +1051,10 @@ def main():
                 # 进入场景后延迟 2 秒再执行，等画面稳定
                 if sleep_check(2):
                     break
-                handler(hwnd, buf, w, h)
+                handler_result = handler(hwnd, buf, w, h)
+                if scene == SCENE_START and handler_result:
+                    autonomous_supply_count += 1
+                    print(f"[统计] 自主补给：{autonomous_supply_count} 次")
                 # 场景脚本结束后先停 1.5 秒，再检测其他场景
                 if sleep_check(1.5):
                     break
