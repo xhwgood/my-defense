@@ -171,7 +171,7 @@ PATROL_CLICK = (735, 1277)                     # 巡逻场景 点击
 EXTRA_CLICK_FIRST = (159, 795)                 # 额外机会 第 1张牌
 EXTRA_CLICK_SECOND = (423, 786)                   # 额外机会 第 2张牌
 EXTRA_CLICK_THIRD = (759, 786)                   # 额外机会 第 3张牌
-EXTRA_CHECK_POINT = (515, 1502)                # 额外机会 结束
+EXTRA_CHECK_POINT = (515, 1542)                # 额外机会 结束
 
 
 # ---- 客户端查找配置 ----
@@ -713,8 +713,8 @@ POLICY = CardPolicy()
 
 # 选卡界面「刷新」按钮的点击坐标（客户区坐标）。待补充实际坐标后填写；为 None 时不刷新。
 CARD_REFRESH_CLICK = (500, 1422)  # 填入刷新按钮坐标，例如 (x, y)
-CARD_REFRESH_COUNT = 1          # 每局最多刷新几次
-CARD_REFRESH_SCORE_THRESHOLD = 0.9  # 选中卡评分低于该值就刷新
+CARD_REFRESH_COUNT = 2          # 每局最多刷新几次
+CARD_REFRESH_SCORE_THRESHOLD = 0.85  # 选中卡评分低于该值就刷新
 _refresh_used = 0               # 本局已刷新次数；通关/挑战失败后归零
 
 
