@@ -140,7 +140,7 @@ _reward_state_date = None
 _reward_click_count = None
 _reward_cache_unavailable = False
 # 失败/通关按钮 OCR 区域
-OVER_COLOR_SCAN_REGION = (269, 1307, 941, 1414)
+OVER_COLOR_SCAN_REGION = (209, 1307, 941, 1414)
 BUTTON_COLOR_TOLERANCE = 10
 # x 轴偏移
 OFFSET_X = 35
@@ -165,7 +165,7 @@ SCENE_REPEAT_ALERT_SECONDS = 60.0
 UNKNOWN_ALERT_SECONDS = 180
 
 # 统一动作坐标（两个客户端通用，不再按客户端区分）。
-START_BTN = (303, 1356)                        # 开始按钮点击
+START_BTN = (303, 1376)                        # 开始按钮点击
 START_CURRENCY_CLICK = (813, 320)              # 开始界面包含人民币符号时的额外点击
 PATROL_CLICK = (735, 1277)                     # 巡逻场景 点击
 EXTRA_CLICK_FIRST = (159, 795)                 # 额外机会 第 1张牌
@@ -504,13 +504,12 @@ def detect_scene(buf, w, h):
     scene = _match_scene(text)
     if scene != SCENE_UNKNOWN:
         return scene, text
-    if _find_button_color(buf, w, h, (0xBF, 0xA3, 0x3D)) is not None:
-        return SCENE_CLEAR, text
 
     text2 = _ocr_region(buf, w, h, SCENE_OCR_REGION_FALLBACK)
     scene2 = _match_scene(text2)
     if scene2 != SCENE_UNKNOWN:
         return scene2, text2
+    # 两个区域都没命中关键词时才用按钮颜色兜底，避免颜色判定抢在 OCR 之前把选卡等画面误判成通关。
     if _find_button_color(buf, w, h, (0xBF, 0xA3, 0x3D)) is not None:
         return SCENE_CLEAR, text2
     return SCENE_UNKNOWN, text2
@@ -1006,7 +1005,9 @@ def main():
                 f"持续 {repeated_scene_elapsed:.1f}/{SCENE_REPEAT_ALERT_SECONDS:.0f} 秒"
             )
 
+        # 0:00（含）至 6:00（不含）不触发重复场景告警，保持运行。
         if (scene != SCENE_UNKNOWN
+                and datetime.now().hour >= 6
                 and repeated_scene_count >= SCENE_REPEAT_ALERT_COUNT
                 and repeated_scene_elapsed >= SCENE_REPEAT_ALERT_SECONDS
                 and not repeated_scene_alert_sent):
@@ -1138,4 +1139,7 @@ if __name__ == "__main__":
         x1, y1, x2, y2 = map(int, argv[1:5])
         cut_template(game_hwnd, x1, y1, x2, y2, argv[5])
     else:
-        main()
+        try:
+            main()
+        except KeyboardInterrupt:
+            print("\n[!] 检测到 Ctrl+C，停止脚本")
