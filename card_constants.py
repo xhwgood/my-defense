@@ -159,9 +159,9 @@ OTHER_CARD_NAMES = [
 # 流派名和卡牌数组的唯一有序注册表；新增流派时在此登记即可同步给策略和 OCR。
 CARD_FAMILY_GROUPS = (
     ("蜂巢", HIVE_CARD_NAMES),
+    ("守护者", GUARDIAN),
     ("火轮", FIREWHEEL),
     ("反重力", ANTIGRAVITY_CARD_NAMES),
-    ("守护者", GUARDIAN),
     ("干扰", JAMMER_CARD_NAMES),
     ("电磁炮", RAILGUN_CARD_NAMES),
     # ("雷电发生器", ELECTRICITY_GENERATOR),
