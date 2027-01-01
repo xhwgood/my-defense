@@ -1017,7 +1017,7 @@ def main():
             )
             import email_notify
             battle_counts = format_battle_counts(scene_counts)
-            subject = f"【自动战斗告警】{battle_counts}"
+            subject = f"{battle_counts}"
             body = (
                 f"自动战斗脚本连续 {repeated_scene_count} 次、持续 "
                 f"{repeated_scene_elapsed:.1f} 秒检测到场景「{scene}」。\n"
@@ -1088,7 +1088,7 @@ def main():
                 if not unknown_email_sent and elapsed >= UNKNOWN_ALERT_SECONDS:
                     import email_notify
                     battle_counts = format_battle_counts(scene_counts)
-                    subject = f"【自动战斗告警】{battle_counts}"
+                    subject = f"{battle_counts}"
                     body = battle_counts
                     email_sent = send_alert_email(email_notify, subject, body)
                     unknown_email_sent = True
